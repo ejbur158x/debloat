@@ -1,0 +1,50 @@
+& {
+    # Downloads the Win11Debloat copy hosted in github.com/ejbur158x/debloat, checks it, and runs it.
+    # Win11Debloat is (c) Raphire, MIT license: https://github.com/Raphire/Win11Debloat
+    $auto = $false
+    $base = 'https://ejbur158x.github.io/debloat'
+    if ($env:DEBLOAT_BASE) { $base = $env:DEBLOAT_BASE }
+    $ErrorActionPreference = 'Stop'
+    $ProgressPreference = 'SilentlyContinue'
+    try {
+        if ([Environment]::OSVersion.Version.Major -lt 10) { throw 'This needs Windows 10 or 11.' }
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+        $dir = Join-Path $env:TEMP ('debloat-' + [guid]::NewGuid().ToString('N'))
+        $null = New-Item -ItemType Directory -Path $dir
+        $zip = Join-Path $dir 'Win11Debloat.zip'
+        $sums = Join-Path $dir 'SHA256SUMS'
+
+        Write-Host '> Downloading...'
+        Invoke-WebRequest "$base/files/SHA256SUMS" -OutFile $sums -UseBasicParsing
+        Invoke-WebRequest "$base/files/Win11Debloat.zip" -OutFile $zip -UseBasicParsing
+        $want = ((Get-Content $sums | Where-Object { $_ -match '\sWin11Debloat\.zip\s*$' }) -split '\s+')[0]
+        if (-not $want -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $want) { throw 'The download does not match its checksum. Nothing was run.' }
+
+        Write-Host '> Unpacking...'
+        Expand-Archive $zip $dir
+        $script = (Get-ChildItem $dir -Recurse -Filter 'Win11Debloat.ps1' | Select-Object -First 1).FullName
+        if (-not $script) { throw 'Win11Debloat.ps1 is missing from the download.' }
+
+        $run = "-NoProfile -ExecutionPolicy Bypass -File `"$script`""
+        if ($auto) {
+            $preset = Join-Path $dir 'preset.json'
+            $list = Invoke-RestMethod "$base/files/preset.txt"
+            if ("$list".Trim() -eq 'custom') {
+                Invoke-WebRequest "$base/files/preset.json" -OutFile $preset -UseBasicParsing
+                $run += " -Silent -Config `"$preset`""
+            }
+            else { $run += ' -Silent -RunDefaults' }
+        }
+        if ($env:DEBLOAT_DRYRUN) { Write-Host "WOULD RUN: $run"; return }
+
+        Write-Host '> Starting. Approve the admin prompt.'
+        # Windows PowerShell must not load PowerShell 7 modules
+        if ($PSVersionTable.PSVersion.Major -ge 7) { $env:PSModulePath = ($env:PSModulePath -split ';' | Where-Object { $_ -like '*WindowsPowerShell*' }) -join ';' }
+        $p = Start-Process powershell.exe -ArgumentList $run -Verb RunAs -PassThru
+        $p.WaitForExit()
+        if ($auto) { Write-Host "> Finished (exit code $($p.ExitCode)). Restart the PC to apply everything." }
+    }
+    catch { Write-Host "Debloat stopped: $($_.Exception.Message)" -ForegroundColor Red }
+    finally { if ($dir -and (Test-Path $dir)) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue } }
+}
